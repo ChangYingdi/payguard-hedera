@@ -1,0 +1,30 @@
+{
+  "name": "payguard-hedera",
+  "version": "0.1.0",
+  "description": "Payguard on Hedera: a pre-payment policy guard for AI agents. Per-payment and daily caps, payee allowlist, pre-signing policy checks, and an append-only spend ledger, wrapped around native HBAR transfers on Hedera testnet. Extended from the open-source Payguard engine first shipped for Celo (x402).",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "keygen": "tsx src/keygen.ts",
+    "balances": "tsx src/balances.ts",
+    "job": "tsx src/agent.ts",
+    "job:relay": "tsx src/agent-relay.ts",
+    "verify": "tsx src/verify.ts",
+    "fund": "tsx src/fund.ts",
+    "dryrun": "tsx src/dryrun.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@hashgraph/sdk": "^2.70.0",
+    "ethers": "^6.17.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  },
+  "private": true,
+  "type": "module"
+}
