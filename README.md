@@ -77,6 +77,8 @@ src/
               by its EVM hash (npm run verify -- <hash>)
   fund.ts     post-faucet resolver: looks the operator's auto-created
               account up on the mirror node and records its account id
+  balances.ts prints the operator / payee balances (native rail,
+              `npm run balances`)
   keygen.ts   generates the two testnet keypairs (both ECDSA, so both
               accounts have EVM addresses — the faucet's auto-create flow
               and the Relay's hollow-account activation both need that)
