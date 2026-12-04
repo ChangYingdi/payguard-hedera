@@ -1,15 +1,16 @@
 import { ethers } from "ethers";
 import { HASHSCAN_TX_URL, MIRROR_NODE_URL } from "./config.js";
-import { checkPayment, Ledger, type PaymentRequest, type Policy } from "./guard.js";
+import type { SpendJournal } from "./journal.js";
+import { reviewPayment, type PaymentIntent, type SpendingPolicy } from "./policy.js";
 
 /**
  * The Hedera JSON-RPC Relay rail underneath the Payguard engine.
  *
  * Same contract as the native rail (src/hedera.ts), different transport:
- * the policy check runs FIRST, on the plain payment request. A refused
+ * the policy review runs FIRST, on the plain payment intent. A blocked
  * payment returns before any transaction is built or signed — nothing is
- * broadcast — and the refusal is written to the ledger. Only a payment that
- * passes is sent, as a signed EVM transaction through the Hedera JSON-RPC
+ * broadcast — and the block is written to the journal. Only an approved
+ * payment is sent, as a signed EVM transaction through the Hedera JSON-RPC
  * Relay (Hashio, https://testnet.hashio.io) — Hedera's official EVM
  * interface. Same testnet, same accounts, real transactions; the settled
  * payment is recorded with its EVM transaction hash and re-checked against
@@ -40,33 +41,33 @@ export type RelayOutcome =
 export async function guardedTransferRelay(args: {
   wallet: ethers.Wallet;
   payeeEvmAddress: string;
-  policy: Policy;
-  ledger: Ledger;
-  req: PaymentRequest;
+  policy: SpendingPolicy;
+  journal: SpendJournal;
+  intent: PaymentIntent;
 }): Promise<RelayOutcome> {
-  const { wallet, payeeEvmAddress, policy, ledger, req } = args;
+  const { wallet, payeeEvmAddress, policy, journal, intent } = args;
 
-  // 1. Policy check — before anything is built or signed.
-  const decision = checkPayment(policy, ledger, req);
-  if (!decision.ok) {
-    ledger.append({
-      ts: new Date().toISOString(),
-      kind: "refusal",
-      network: req.network,
-      asset: req.asset,
-      amountAtomic: req.amountAtomic.toString(),
-      payTo: req.payTo,
-      endpoint: req.endpoint,
-      reason: decision.reason,
+  // 1. Policy review — before anything is built or signed.
+  const verdict = reviewPayment(policy, journal, intent);
+  if (!verdict.approved) {
+    journal.record({
+      outcome: "blocked",
+      network: intent.network,
+      asset: intent.asset,
+      amount: intent.amount.toString(),
+      recipient: intent.recipient,
+      purpose: intent.purpose,
+      blockCode: verdict.code,
+      blockDetail: verdict.detail,
     });
-    return { status: "refused", reason: decision.reason };
+    return { status: "refused", reason: verdict.detail };
   }
 
   // 2. Settle through the Relay: a signed EVM transfer of the HBAR amount
   //    (in weibars) to the payee's EVM address.
   const response = await wallet.sendTransaction({
     to: payeeEvmAddress,
-    value: req.amountAtomic * WEIBAR_PER_TINYBAR,
+    value: intent.amount * WEIBAR_PER_TINYBAR,
   });
   const receipt = await response.wait();
   if (!receipt || receipt.status !== 1) {
@@ -75,15 +76,14 @@ export async function guardedTransferRelay(args: {
 
   // 3. Record the settled payment with its transaction hash.
   const txHash = response.hash;
-  ledger.append({
-    ts: new Date().toISOString(),
-    kind: "payment",
-    network: req.network,
-    asset: req.asset,
-    amountAtomic: req.amountAtomic.toString(),
-    payTo: req.payTo,
-    endpoint: req.endpoint,
-    txHash,
+  journal.record({
+    outcome: "settled",
+    network: intent.network,
+    asset: intent.asset,
+    amount: intent.amount.toString(),
+    recipient: intent.recipient,
+    purpose: intent.purpose,
+    txRef: txHash,
   });
   return { status: "settled", txId: txHash, hashscanUrl: HASHSCAN_TX_URL + txHash };
 }

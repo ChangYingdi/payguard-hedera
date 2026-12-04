@@ -9,15 +9,16 @@ import {
   TransferTransaction,
 } from "@hashgraph/sdk";
 import { HASHSCAN_TX_URL } from "./config.js";
-import { checkPayment, Ledger, type PaymentRequest, type Policy } from "./guard.js";
+import type { SpendJournal } from "./journal.js";
+import { reviewPayment, type PaymentIntent, type SpendingPolicy } from "./policy.js";
 
 /**
- * The Hedera rail underneath the Payguard engine.
+ * The native Hedera rail underneath the Payguard engine.
  *
- * guardedTransfer is the whole point of the project: the policy check runs
- * FIRST, on the plain payment request. A refused payment returns before any
+ * guardedTransfer is the whole point of the project: the policy review runs
+ * FIRST, on the plain payment intent. A blocked payment returns before any
  * transaction object exists — nothing is signed, nothing is broadcast — and
- * the refusal is written to the ledger. Only a payment that passes is turned
+ * the block is written to the journal. Only an approved payment is turned
  * into a TransferTransaction, executed on Hedera testnet, and recorded with
  * its transaction id once the receipt says SUCCESS.
  */
@@ -40,34 +41,34 @@ export type TransferOutcome =
 export async function guardedTransfer(args: {
   client: Client;
   operatorId: string;
-  policy: Policy;
-  ledger: Ledger;
-  req: PaymentRequest;
+  policy: SpendingPolicy;
+  journal: SpendJournal;
+  intent: PaymentIntent;
   memo: string;
 }): Promise<TransferOutcome> {
-  const { client, operatorId, policy, ledger, req, memo } = args;
+  const { client, operatorId, policy, journal, intent, memo } = args;
 
-  // 1. Policy check — before anything is built or signed.
-  const decision = checkPayment(policy, ledger, req);
-  if (!decision.ok) {
-    ledger.append({
-      ts: new Date().toISOString(),
-      kind: "refusal",
-      network: req.network,
-      asset: req.asset,
-      amountAtomic: req.amountAtomic.toString(),
-      payTo: req.payTo,
-      endpoint: req.endpoint,
-      reason: decision.reason,
+  // 1. Policy review — before anything is built or signed.
+  const verdict = reviewPayment(policy, journal, intent);
+  if (!verdict.approved) {
+    journal.record({
+      outcome: "blocked",
+      network: intent.network,
+      asset: intent.asset,
+      amount: intent.amount.toString(),
+      recipient: intent.recipient,
+      purpose: intent.purpose,
+      blockCode: verdict.code,
+      blockDetail: verdict.detail,
     });
-    return { status: "refused", reason: decision.reason };
+    return { status: "refused", reason: verdict.detail };
   }
 
   // 2. Build, sign (via the operator key on the client) and broadcast.
-  const amount = Hbar.fromTinybars(req.amountAtomic);
+  const amount = Hbar.fromTinybars(intent.amount);
   const tx = new TransferTransaction()
     .addHbarTransfer(AccountId.fromString(operatorId), amount.negated())
-    .addHbarTransfer(AccountId.fromString(req.payTo), amount)
+    .addHbarTransfer(AccountId.fromString(intent.recipient), amount)
     .setTransactionMemo(memo);
   const response = await tx.execute(client);
   const receipt = await response.getReceipt(client);
@@ -77,15 +78,14 @@ export async function guardedTransfer(args: {
 
   // 3. Record the settled payment with its transaction id.
   const txId = response.transactionId.toString();
-  ledger.append({
-    ts: new Date().toISOString(),
-    kind: "payment",
-    network: req.network,
-    asset: req.asset,
-    amountAtomic: req.amountAtomic.toString(),
-    payTo: req.payTo,
-    endpoint: req.endpoint,
-    txHash: txId,
+  journal.record({
+    outcome: "settled",
+    network: intent.network,
+    asset: intent.asset,
+    amount: intent.amount.toString(),
+    recipient: intent.recipient,
+    purpose: intent.purpose,
+    txRef: txId,
   });
   return { status: "settled", txId, hashscanUrl: hashscanTxUrl(txId) };
 }

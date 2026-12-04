@@ -6,7 +6,8 @@ import {
   operatorKeyFile,
   payeeKeyFile,
 } from "./config.js";
-import { hederaPolicy, Ledger, type PaymentRequest } from "./guard.js";
+import { SpendJournal } from "./journal.js";
+import { hederaTestnetPolicy, type PaymentIntent } from "./policy.js";
 import {
   buildRelayWallet,
   guardedTransferRelay,
@@ -60,7 +61,7 @@ const wallet = buildRelayWallet(`0x${op.privateKey.toStringRaw()}`);
 if (wallet.address.toLowerCase() !== operatorEvm.toLowerCase()) {
   throw new Error("relay wallet address does not match the operator key file");
 }
-const ledger = new Ledger(resolve(process.cwd(), "data/ledger.jsonl"));
+const journal = new SpendJournal(resolve(process.cwd(), "data/ledger.jsonl"));
 
 // The payee account is created once, via an activation transfer (see header).
 const payee = loadKeyFile(payeeKeyFile());
@@ -87,8 +88,7 @@ if (!payeeId) {
   console.log(`payee: created ${payeeId} (activation tx ${activation.hash})`);
 }
 
-const policy = hederaPolicy();
-policy.allowedPayTo = [payeeId];
+const policy = hederaTestnetPolicy([payeeId]);
 const opBalance = await mirrorAccount(operatorId);
 const payeeBalance = await mirrorAccount(payeeId);
 console.log(
@@ -98,18 +98,18 @@ console.log(
   `payee (service):  ${payeeId} — balance ${payeeBalance ? formatHbar(payeeBalance.balanceTinybar) : "unknown"}`,
 );
 console.log(
-  `guard: max ${formatHbar(policy.maxPerPaymentAtomic)}/payment, ${formatHbar(policy.maxPerDayAtomic)}/day, ` +
+  `guard: max ${formatHbar(policy.singlePaymentLimit)}/payment, ${formatHbar(policy.dailyLimit)}/day, ` +
     `network ${HEDERA_NETWORK}, payee pinned to ${payeeId}`,
 );
 console.log("settlement rail: Hedera JSON-RPC Relay (testnet.hashio.io) — Hedera's official EVM interface");
 
-function request(overrides: Partial<PaymentRequest>): PaymentRequest {
+function intent(overrides: Partial<PaymentIntent>): PaymentIntent {
   return {
     network: HEDERA_NETWORK,
     asset: "HBAR",
-    amountAtomic: 400_000n, // 0.004 HBAR
-    payTo: payeeId as string,
-    endpoint: TASK,
+    amount: 400_000n, // 0.004 HBAR
+    recipient: payeeId as string,
+    purpose: TASK,
     ...overrides,
   };
 }
@@ -119,8 +119,8 @@ const a = await guardedTransferRelay({
   wallet,
   payeeEvmAddress: payeeEvm,
   policy,
-  ledger,
-  req: request({}),
+  journal,
+  intent: intent({}),
 });
 if (a.status === "settled") {
   console.log(`   SETTLED on testnet — tx hash ${a.txId}`);
@@ -140,8 +140,8 @@ const b = await guardedTransferRelay({
   wallet,
   payeeEvmAddress: payeeEvm,
   policy,
-  ledger,
-  req: request({ amountAtomic: 6_000_000n }),
+  journal,
+  intent: intent({ amount: 6_000_000n }),
 });
 console.log(
   b.status === "refused"
@@ -154,8 +154,8 @@ const c = await guardedTransferRelay({
   wallet,
   payeeEvmAddress: payeeEvm,
   policy,
-  ledger,
-  req: request({ payTo: "0.0.800" }),
+  journal,
+  intent: intent({ recipient: "0.0.800" }),
 });
 console.log(
   c.status === "refused"

@@ -7,7 +7,8 @@ import {
   operatorKeyFile,
   payeeKeyFile,
 } from "./config.js";
-import { hederaPolicy, Ledger, type PaymentRequest } from "./guard.js";
+import { SpendJournal } from "./journal.js";
+import { hederaTestnetPolicy, type PaymentIntent } from "./policy.js";
 import {
   balanceTinybar,
   buildClient,
@@ -49,7 +50,7 @@ if (!op.raw.accountId) {
 }
 const operatorId = op.raw.accountId;
 const client = buildClient(operatorId, op.privateKey);
-const ledger = new Ledger(resolve(process.cwd(), "data/ledger.jsonl"));
+const journal = new SpendJournal(resolve(process.cwd(), "data/ledger.jsonl"));
 
 // The payee account is created once, on testnet, funded by the operator.
 const payee = loadKeyFile(payeeKeyFile());
@@ -61,22 +62,21 @@ if (!payeeId) {
   console.log(`payee: created ${payeeId}`);
 }
 
-const policy = hederaPolicy();
-policy.allowedPayTo = [payeeId];
+const policy = hederaTestnetPolicy([payeeId]);
 console.log(`agent (operator): ${operatorId} — balance ${formatHbar(await balanceTinybar(client, operatorId))}`);
 console.log(`payee (service):  ${payeeId} — balance ${formatHbar(await balanceTinybar(client, payeeId))}`);
 console.log(
-  `guard: max ${formatHbar(policy.maxPerPaymentAtomic)}/payment, ${formatHbar(policy.maxPerDayAtomic)}/day, ` +
+  `guard: max ${formatHbar(policy.singlePaymentLimit)}/payment, ${formatHbar(policy.dailyLimit)}/day, ` +
     `network ${HEDERA_NETWORK}, payee pinned to ${payeeId}`,
 );
 
-function request(overrides: Partial<PaymentRequest>): PaymentRequest {
+function intent(overrides: Partial<PaymentIntent>): PaymentIntent {
   return {
     network: HEDERA_NETWORK,
     asset: "HBAR",
-    amountAtomic: 400_000n, // 0.004 HBAR
-    payTo: payeeId as string,
-    endpoint: TASK,
+    amount: 400_000n, // 0.004 HBAR
+    recipient: payeeId as string,
+    purpose: TASK,
     ...overrides,
   };
 }
@@ -86,8 +86,8 @@ const a = await guardedTransfer({
   client,
   operatorId,
   policy,
-  ledger,
-  req: request({}),
+  journal,
+  intent: intent({}),
   memo: "payguard: hedera-market-brief-001",
 });
 if (a.status === "settled") {
@@ -108,8 +108,8 @@ const b = await guardedTransfer({
   client,
   operatorId,
   policy,
-  ledger,
-  req: request({ amountAtomic: 6_000_000n }),
+  journal,
+  intent: intent({ amount: 6_000_000n }),
   memo: "payguard: oversized order",
 });
 console.log(
@@ -123,8 +123,8 @@ const c = await guardedTransfer({
   client,
   operatorId,
   policy,
-  ledger,
-  req: request({ payTo: "0.0.800" }),
+  journal,
+  intent: intent({ recipient: "0.0.800" }),
   memo: "payguard: unknown payee",
 });
 console.log(
