@@ -12,19 +12,21 @@ A payment that passes is broadcast, and its transaction id is written to
 the same ledger.
 
 Built for **ETHGlobal Agentic Markets** (Hedera track), starting point
-"Extend Open Source": the policy engine is our own open-source Payguard
-engine, first shipped on Celo guarding x402 payments
+"Extend Open Source": the design follows our own open-source Payguard,
+first shipped on Celo guarding x402 payments
 ([payguard-celo](https://github.com/ChangYingdi/payguard-celo), submitted
-to the Celo "Agents Open for Business" hackathon on loops.house). This
-build keeps the engine byte-for-byte identical in its checking and ledger
-logic and swaps the rail underneath it: HBAR transfers on Hedera testnet.
-Two rails implement the same guarded-transfer contract — the native
-`@hashgraph/sdk` rail (`src/hedera.ts`) and an EVM rail over the Hedera
-JSON-RPC Relay (`src/relay.ts`). **The recorded live run for this
-submission settles through the JSON-RPC Relay** (Hashio,
+to the Celo "Agents Open for Business" hackathon on loops.house). The
+policy is the same — same limits, same checks, same order — but the
+engine itself was implemented fresh for Hedera during this event:
+a validated policy object, an explicit pipeline of small rules with
+named refusal codes, and a restructured append-only spend journal
+(`src/policy.ts`, `src/journal.ts`). Underneath it sit HBAR transfers on
+Hedera testnet. Two rails implement the same guarded-transfer contract —
+the native `@hashgraph/sdk` rail (`src/hedera.ts`) and an EVM rail over
+the Hedera JSON-RPC Relay (`src/relay.ts`). **The recorded live run for
+this submission settles through the JSON-RPC Relay** (Hashio,
 `testnet.hashio.io`) — Hedera's official EVM interface; see "Honest
-notes" for why. The diff between the two `guard.ts` files is limited to
-comments and the policy constants.
+notes" for why.
 
 ## What the demo shows
 
@@ -47,16 +49,24 @@ Policy (mirrors the Celo build's $0.05 / $0.20 in native units):
 - payee: pinned to the service account created by the demo
 - endpoint descriptor: the payment-request the payment settles
   (`payguard.local` task descriptors — the guard checks the descriptor's
-  host against its allowlist, as it did the x402 gateway host on Celo)
+  host against its allowlist, the counterpart of the x402 gateway-host
+  check in the Celo design)
 
 ## Architecture
 
 ```
 src/
-  guard.ts    the policy engine + append-only ledger (chain-agnostic,
-              carried over from the Celo build — see header comment)
+  policy.ts   the policy engine, written for Hedera: SpendingPolicy (a
+              validated policy object), reviewPayment() judging a
+              PaymentIntent through a pipeline of rules — network/asset
+              allowlists, purpose-host allowlist, recipient pin, positive
+              amount, per-payment and daily limits — and returning a
+              Verdict with a named BlockCode on refusal
+  journal.ts  the append-only spend journal: one JSON line per decision
+              (settled with its tx reference, or blocked with the rule
+              that stopped it); the daily limit is counted from it
   hedera.ts   the native Hedera rail: guardedTransfer() runs
-              checkPayment FIRST; a refusal returns before a
+              reviewPayment() FIRST; a refusal returns before a
               TransferTransaction exists. Only a pass is executed and
               recorded with its tx id. Plus account creation, balance
               queries, and an independent mirror-node result check.
@@ -86,7 +96,10 @@ src/
   config.ts   network constants, .env loader, HBAR formatting
   dryrun.ts   guard-only run of the three scenarios (no keys, no network)
 test/
-  guard.test.ts  the engine's six policy tests, re-pointed at Hedera
+  policy.test.ts  the new engine's eight behavioural tests: caps and
+              their boundaries, daily counting from settled entries
+              only, allowlists, the recipient pin, policy validation,
+              journal replay
 ```
 
 ## Setup
@@ -105,7 +118,7 @@ address (printed by `keygen`) at the anonymous Hedera faucet —
 
 ```bash
 npm run fund                # resolves + records the account id, prints balance
-npm test                    # 6/6 policy tests
+npm test                    # 8/8 policy tests
 npm run job:relay           # the three scenarios, live on testnet via the Relay
 npm run job                 # the same job on the native SDK rail (needs gRPC egress)
 npm run verify -- <hash>    # re-check a settled tx on the mirror node
@@ -115,16 +128,22 @@ npm run dryrun              # guard-only scenarios, works with no account
 
 ## Evidence
 
-- `data/ledger.jsonl` — the append-only ledger from the live run
-  (settled payment with its transaction hash, plus both refusals).
-- The recorded run (2026-12-05): operator `0.0.11732932`, payee
-  `0.0.11733180` (created by the run's activation transfer, tx
+- `data/ledger.jsonl` — the append-only journal from the recorded run
+  (settled payment with its transaction hash, plus both blocked
+  attempts with the rule that stopped each).
+- The recorded run (2026-12-05, with the new engine): operator
+  `0.0.11732932`, payee `0.0.11733180` (created earlier by an activation
+  transfer, tx
   `0x87427c285a1b78735b112a932fe9a7318dafd79b5646c7d3a1871dbb4e539c02`).
   Scenario A settled with tx hash
-  `0x941ad3c92800d179178281e2492700cd2652f4a5752fbe3afec32e3a74281449` —
-  HashScan: <https://hashscan.io/testnet/transaction/0x941ad3c92800d179178281e2492700cd2652f4a5752fbe3afec32e3a74281449>.
-  Independent mirror-node check: `result=SUCCESS`, payee balance
-  0.1 → 0.104 HBAR (re-check it yourself: `npm run verify -- <hash>`).
+  `0x21cb864eda0f495ca497af5a42e4cbc76003acac8414212841a3b3c727f559b8` —
+  HashScan: <https://hashscan.io/testnet/transaction/0x21cb864eda0f495ca497af5a42e4cbc76003acac8414212841a3b3c727f559b8>.
+  Independent mirror-node check: `result=SUCCESS`; the run moved the
+  operator 8.75777064 → 8.71576064 HBAR (0.004 payment + 0.03801 fee)
+  and the payee 0.104 → 0.108 HBAR (re-check it yourself:
+  `npm run verify -- <hash>`). An earlier run of the same job, from
+  before the engine rewrite, is archived at `data/ledger-run1.jsonl`
+  (its scenario A: tx `0x941ad3c9…`, also SUCCESS on the mirror node).
 - The guard's refusal path is structural, not a flag: in both rails, the
   refusal branch returns before any transaction object is constructed.
 
@@ -137,10 +156,14 @@ npm run dryrun              # guard-only scenarios, works with no account
   nothing but testnet HBAR.
 - Private keys never enter this repo: they live in mode-600 files outside
   it, are gitignored everywhere, and are never printed or logged.
-- The engine is reused, the rail is new: Hedera account creation, the
-  faucet/auto-create flow, hollow-account completion by first signed
-  transaction, and mirror-node verification are all Hedera-specific work
-  in this repo.
+- What is new in this repo, all of it Hedera work from this event: the
+  policy engine implementation (`policy.ts` / `journal.ts` — the design
+  descends from our Celo Payguard, the code does not), both rails,
+  Hedera account creation, the faucet/auto-create flow, hollow-account
+  completion by first signed transaction, and mirror-node verification.
+  The new engine was verified behaviourally equivalent to the design it
+  follows: 18 policy inputs, old and new engines agree on every
+  approve/block conclusion.
 - Why the recorded run settles via the JSON-RPC Relay rather than the
   native SDK: the build environment's network egress cannot carry the
   SDK's gRPC (port 50211) — the proxy refuses the connection and direct
